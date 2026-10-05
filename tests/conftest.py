@@ -125,3 +125,27 @@ def poll(hass: HomeAssistant) -> Callable[[], Awaitable[None]]:
         await hass.async_block_till_done()
 
     return poll_once
+
+
+def suggested(result: dict) -> dict[str, Any]:
+    """A flat form's fields, with the values it suggests."""
+    return {
+        str(key): (key.description or {}).get("suggested_value")
+        for key in result["data_schema"].schema
+    }
+
+
+def sections(result: dict) -> dict[str, dict[str, Any]]:
+    """The settings form, as {section: {field: suggested value}}."""
+    return {
+        str(name): {
+            str(key): (key.description or {}).get("suggested_value")
+            for key in part.schema.schema
+        }
+        for name, part in result["data_schema"].schema.items()
+    }
+
+
+async def settings_form(hass: HomeAssistant, entry: MockConfigEntry) -> dict:
+    """Open the board settings."""
+    return await hass.config_entries.options.async_init(entry.entry_id)

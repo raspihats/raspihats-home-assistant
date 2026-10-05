@@ -16,6 +16,9 @@ CONF_SAFE_HOLD: Final = "safe_hold"
 CONF_POWER_ON: Final = "power_on"
 CONF_INVERTED_INPUTS: Final = "inverted_inputs"
 CONF_IRQ_GPIO: Final = "irq_gpio"
+#: Form field only: the interrupt GPIO or a polling interval, as one choice.
+CONF_INPUT_READING: Final = "input_reading"
+POLL_PREFIX: Final = "poll_"
 
 #: Interrupt line choices. The DI boards route their interrupt output to
 #: GPIO21 through a bridged jumper pad; GPIO20, 22 and 23 are the alternative
@@ -27,8 +30,19 @@ DEFAULT_IRQ_GPIO: Final = "gpio21"
 #: Milliseconds. Fast enough that a push button registers; the bus cost is
 #: two or three short frames per board per poll.
 DEFAULT_POLL_INTERVAL: Final = 250
-MIN_POLL_INTERVAL: Final = 50
-MAX_POLL_INTERVAL: Final = 10_000
+POLL_INTERVALS: Final = (50, 100, 250, 500, 1000)
+#: The fastest polling, also when keeping a short board watchdog fed.
+MIN_POLL_INTERVAL: Final = POLL_INTERVALS[0]
+
+#: Milliseconds, when the inputs arrive by interrupt or there are none: the
+#: polls then only keep the output states current, feed the watchdog and
+#: notice a board restart. Four of them fit the shortest watchdog timeout.
+BACKGROUND_POLL_INTERVAL: Final = 500
+
+#: Sections of the settings form.
+SECTION_GENERAL: Final = "general"
+SECTION_INPUTS: Final = "inputs"
+SECTION_OUTPUTS: Final = "outputs"
 
 #: Seconds; 0 turns the watchdog off. The timeout has to cover a few missed
 #: polls, or a busy moment in Home Assistant would trip it.

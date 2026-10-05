@@ -30,6 +30,7 @@ from .board import (
     labels_to_mask,
 )
 from .const import (
+    BACKGROUND_POLL_INTERVAL,
     CONF_BOARD,
     CONF_INVERTED_INPUTS,
     CONF_IRQ_GPIO,
@@ -77,9 +78,8 @@ class RaspihatsCoordinator(DataUpdateCoordinator[BoardState]):
             name=entry.title,
             always_update=False,
         )
-        self.poll_interval = timedelta(
-            milliseconds=entry.options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
-        )
+        # Set once the board is identified, since it depends on its inputs.
+        self.poll_interval = timedelta(milliseconds=BACKGROUND_POLL_INTERVAL)
         self.board = Board(entry.data[CONF_ADDRESS], entry.data[CONF_BOARD])
         #: GPIO of the interrupt line the options ask for, None for off.
         self.irq_gpio = IRQ_GPIOS.get(entry.options.get(CONF_IRQ_GPIO, ""))
@@ -121,6 +121,9 @@ class RaspihatsCoordinator(DataUpdateCoordinator[BoardState]):
             await self._async_apply_settings()
             if self.uses_irq:
                 await self._async_arm()
+            self.poll_interval = timedelta(
+                milliseconds=poll_interval_ms(self.identity, self.config_entry.options)
+            )
             self._check_watchdog()
         except WrongBoard as err:
             raise ConfigEntryError(
@@ -344,6 +347,23 @@ class RaspihatsCoordinator(DataUpdateCoordinator[BoardState]):
         """
         self._counters.add(key)
         return lambda: self._counters.discard(key)
+
+
+def inputs_polled(identity: BoardIdentity, irq: str | None) -> bool:
+    """Whether the board's inputs are read by polling rather than by interrupt."""
+    return bool(identity.inputs) and not (identity.has_irq and irq in IRQ_GPIOS)
+
+
+def poll_interval_ms(identity: BoardIdentity, options: Mapping[str, Any]) -> int:
+    """How often to read the board.
+
+    The polling interval is the user's to set only where it decides how fast
+    input changes arrive. Otherwise polling just keeps the outputs current,
+    the watchdog fed and board restarts noticed.
+    """
+    if inputs_polled(identity, options.get(CONF_IRQ_GPIO)):
+        return options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
+    return BACKGROUND_POLL_INTERVAL
 
 
 def settings_from_options(

@@ -16,7 +16,7 @@ from homeassistant.helpers import (
 import pytest
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
-from .conftest import SetupBoard
+from .conftest import SetupBoard, sections, settings_form
 from .fake_bus import FakeBoard, FakeBus
 
 OPTIONS = {
@@ -237,21 +237,15 @@ async def test_leftover_short_watchdog(
     assert board.writes == []
 
     # The settings form shows the period as it is, and will not keep it.
-    result = await hass.config_entries.options.async_init(entry.entry_id)
-    suggested = {
-        str(key): key.description["suggested_value"]
-        for key in result["data_schema"].schema
-        if key.description and "suggested_value" in key.description
-    }
-    assert suggested["watchdog_timeout"] == 0.2
-    result = await hass.config_entries.options.async_configure(
-        result["flow_id"], suggested
-    )
-    assert result["errors"] == {"watchdog_timeout": "watchdog_too_short"}
+    result = await settings_form(hass, entry)
+    form = sections(result)
+    assert form["general"] == {"watchdog_timeout": 0.2}
+    result = await hass.config_entries.options.async_configure(result["flow_id"], form)
+    assert result["errors"] == {"general": "watchdog_too_short"}
 
     # Turning it off clears the repair and the fast polling.
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {**suggested, "watchdog_timeout": 0}
+        result["flow_id"], {**form, "general": {"watchdog_timeout": 0}}
     )
     await hass.async_block_till_done()
     assert board.cwdt_ms == 0

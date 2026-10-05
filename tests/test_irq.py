@@ -45,6 +45,8 @@ async def test_armed_on_setup(
     assert board.armed
     assert sorted(board.writes) == [("falling_mask", 0xFFFF), ("rising_mask", 0xFFFF)]
     assert [line.offset for line in gpio] == [21]
+    # Inputs arrive by interrupt, so the polls only need to keep up a slower pace.
+    assert entry.runtime_data.poll_interval.total_seconds() == 0.5
 
     # The masks live in EEPROM: a reload re-arms without writing them again.
     board.writes.clear()
@@ -75,9 +77,11 @@ async def test_without_the_gpio_polls_still_catch_pulses(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     with caplog.at_level(logging.WARNING):
-        _, board = await setup_board("DI16ac", options=IRQ)
+        entry, board = await setup_board("DI16ac", options=IRQ)
     assert "GPIO21 is not available" in caplog.text
     assert board.armed
+    # Inputs depend on the polls now, so they run at the input polling rate.
+    assert entry.runtime_data.poll_interval.total_seconds() == 0.25
 
     seen = _record(hass, I3)
     board.set_inputs(1 << 3)

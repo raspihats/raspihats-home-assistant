@@ -12,6 +12,7 @@ from homeassistant.config_entries import (
 )
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers.selector import (
     NumberSelector,
     NumberSelectorConfig,
@@ -33,7 +34,9 @@ from .board import (
     mask_to_labels,
 )
 from .const import (
+    BACKGROUND_POLL_INTERVAL,
     CONF_BOARD,
+    CONF_INPUT_READING,
     CONF_INVERTED_INPUTS,
     CONF_IRQ_GPIO,
     CONF_POLL_INTERVAL,
@@ -46,10 +49,13 @@ from .const import (
     DOMAIN,
     IRQ_GPIOS,
     IRQ_OFF,
-    MAX_POLL_INTERVAL,
     MAX_WATCHDOG_TIMEOUT,
-    MIN_POLL_INTERVAL,
     MIN_WATCHDOG_TIMEOUT,
+    POLL_INTERVALS,
+    POLL_PREFIX,
+    SECTION_GENERAL,
+    SECTION_INPUTS,
+    SECTION_OUTPUTS,
     SUPPORTED_BOARDS,
     WATCHDOG_POLLS,
 )
@@ -57,14 +63,13 @@ from .coordinator import RaspihatsConfigEntry
 
 
 class RaspihatsConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Add one board: the model, its address, and for input boards the interrupt line."""
+    """Add one board: its model, then its address."""
 
     VERSION = 1
 
     def __init__(self) -> None:
         """Initialize the flow."""
         self._model = SUPPORTED_BOARDS[0]
-        self._address = 0
 
     @staticmethod
     @callback
@@ -118,10 +123,15 @@ class RaspihatsConfigFlow(ConfigFlow, domain=DOMAIN):
             except BoardError:
                 errors["base"] = "no_response"
             else:
-                self._address = address
-                if identity.has_irq:
-                    return await self.async_step_interrupts()
-                return self._async_create()
+                # Input boards start on the factory interrupt jumper setting;
+                # Configure changes it.
+                return self.async_create_entry(
+                    title=f"{self._model} 0x{address:02X}",
+                    data={CONF_BOARD: self._model, CONF_ADDRESS: address},
+                    options=(
+                        {CONF_IRQ_GPIO: DEFAULT_IRQ_GPIO} if identity.has_irq else {}
+                    ),
+                )
 
         return self.async_show_form(
             step_id="address",
@@ -142,37 +152,14 @@ class RaspihatsConfigFlow(ConfigFlow, domain=DOMAIN):
             description_placeholders=placeholders,
         )
 
-    async def async_step_interrupts(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Choose the GPIO the board signals input changes on."""
-        if user_input is not None:
-            return self._async_create({CONF_IRQ_GPIO: user_input[CONF_IRQ_GPIO]})
-        return self.async_show_form(
-            step_id="interrupts",
-            data_schema=self.add_suggested_values_to_schema(
-                vol.Schema({vol.Required(CONF_IRQ_GPIO): _irq_selector()}),
-                {CONF_IRQ_GPIO: DEFAULT_IRQ_GPIO},
-            ),
-            description_placeholders={"board": self._model},
-        )
-
-    @callback
-    def _async_create(self, options: dict[str, Any] | None = None) -> ConfigFlowResult:
-        return self.async_create_entry(
-            title=f"{self._model} 0x{self._address:02X}",
-            data={CONF_BOARD: self._model, CONF_ADDRESS: self._address},
-            options=options or {},
-        )
-
 
 class RaspihatsOptionsFlow(OptionsFlowWithReload):
-    """Polling speed and the settings stored on the board itself."""
+    """The board's settings, on one page, most of them stored on the board."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show and validate the options."""
+        """Show the settings in sections, and validate them."""
         entry: RaspihatsConfigEntry = self.config_entry
         if entry.state is not ConfigEntryState.LOADED:
             return self.async_abort(reason="not_loaded")
@@ -180,19 +167,18 @@ class RaspihatsOptionsFlow(OptionsFlowWithReload):
         if not coordinator.last_update_success:
             return self.async_abort(reason="not_loaded")
         identity = coordinator.identity
+        schema = _settings_schema(identity)
 
         errors: dict[str, str] = {}
         if user_input is not None:
-            timeout = user_input.get(CONF_WATCHDOG_TIMEOUT, 0)
-            needed = max(
-                MIN_WATCHDOG_TIMEOUT,
-                WATCHDOG_POLLS * user_input[CONF_POLL_INTERVAL] / 1000,
-            )
+            values = _flatten(user_input)
+            timeout = values[CONF_WATCHDOG_TIMEOUT]
+            poll_ms = _poll_ms(values.get(CONF_INPUT_READING))
+            needed = max(MIN_WATCHDOG_TIMEOUT, WATCHDOG_POLLS * poll_ms / 1000)
             if timeout and timeout < needed:
-                errors[CONF_WATCHDOG_TIMEOUT] = "watchdog_too_short"
+                errors[SECTION_GENERAL] = "watchdog_too_short"
             else:
-                return self.async_create_entry(data=_normalize(identity, user_input))
-            suggested = user_input
+                return self.async_create_entry(data=_normalize(identity, values))
         else:
             # Start from what the board holds, so that saving without changes
             # writes nothing to it; the options saved before take precedence.
@@ -202,15 +188,17 @@ class RaspihatsOptionsFlow(OptionsFlowWithReload):
                 )
             except BoardError:
                 return self.async_abort(reason="not_loaded")
-            suggested = {
+            values = {
                 **_options_from_settings(identity, settings),
                 **entry.options,
             }
+            if identity.inputs:
+                values[CONF_INPUT_READING] = _input_reading(identity, values)
 
         return self.async_show_form(
             step_id="init",
             data_schema=self.add_suggested_values_to_schema(
-                _options_schema(identity), suggested
+                schema, _nest(schema, values)
             ),
             errors=errors,
             description_placeholders={
@@ -220,7 +208,9 @@ class RaspihatsOptionsFlow(OptionsFlowWithReload):
         )
 
 
-def _options_schema(identity: BoardIdentity) -> vol.Schema:
+def _settings_schema(identity: BoardIdentity) -> vol.Schema:
+    """General, then inputs, then outputs; a section only when it has fields."""
+
     def channels(labels: tuple[str, ...]) -> SelectSelector:
         return SelectSelector(
             SelectSelectorConfig(
@@ -228,46 +218,92 @@ def _options_schema(identity: BoardIdentity) -> vol.Schema:
             )
         )
 
-    schema: dict[vol.Marker, Any] = {
-        vol.Required(CONF_POLL_INTERVAL): NumberSelector(
-            NumberSelectorConfig(
-                min=MIN_POLL_INTERVAL,
-                max=MAX_POLL_INTERVAL,
-                step=10,
-                unit_of_measurement="ms",
-                mode=NumberSelectorMode.BOX,
+    sections: dict[vol.Marker, section] = {
+        vol.Required(SECTION_GENERAL): section(
+            vol.Schema(
+                {
+                    vol.Required(CONF_WATCHDOG_TIMEOUT): NumberSelector(
+                        NumberSelectorConfig(
+                            min=0,
+                            max=MAX_WATCHDOG_TIMEOUT,
+                            step=0.1,
+                            unit_of_measurement="s",
+                            mode=NumberSelectorMode.BOX,
+                        )
+                    )
+                }
             )
-        ),
+        )
     }
-    schema[vol.Required(CONF_WATCHDOG_TIMEOUT)] = NumberSelector(
-        NumberSelectorConfig(
-            min=0,
-            max=MAX_WATCHDOG_TIMEOUT,
-            step=0.1,
-            unit_of_measurement="s",
-            mode=NumberSelectorMode.BOX,
+
+    inputs: dict[vol.Marker, Any] = {}
+    if identity.inputs:
+        # How the inputs are read, and so whether there is a polling interval:
+        # one choice, since a form cannot show a field depending on another.
+        readings = [*IRQ_GPIOS] if identity.has_irq else []
+        readings += [f"{POLL_PREFIX}{interval}" for interval in POLL_INTERVALS]
+        inputs[vol.Required(CONF_INPUT_READING)] = SelectSelector(
+            SelectSelectorConfig(
+                options=readings,
+                mode=SelectSelectorMode.DROPDOWN,
+                translation_key=CONF_INPUT_READING,
+            )
         )
-    )
-    if identity.outputs:
-        schema[vol.Optional(CONF_SAFE_ON)] = channels(identity.outputs)
-        if identity.has_safety_mask:
-            schema[vol.Optional(CONF_SAFE_HOLD)] = channels(identity.outputs)
-        schema[vol.Optional(CONF_POWER_ON)] = channels(identity.outputs)
     if identity.has_input_polarity:
-        schema[vol.Optional(CONF_INVERTED_INPUTS)] = channels(identity.inputs)
-    if identity.has_irq:
-        schema[vol.Required(CONF_IRQ_GPIO)] = _irq_selector()
-    return vol.Schema(schema)
+        inputs[vol.Optional(CONF_INVERTED_INPUTS)] = channels(identity.inputs)
+    if inputs:
+        sections[vol.Required(SECTION_INPUTS)] = section(vol.Schema(inputs))
+
+    if identity.outputs:
+        outputs: dict[vol.Marker, Any] = {
+            vol.Optional(CONF_SAFE_ON): channels(identity.outputs)
+        }
+        if identity.has_safety_mask:
+            outputs[vol.Optional(CONF_SAFE_HOLD)] = channels(identity.outputs)
+        outputs[vol.Optional(CONF_POWER_ON)] = channels(identity.outputs)
+        sections[vol.Required(SECTION_OUTPUTS)] = section(vol.Schema(outputs))
+
+    return vol.Schema(sections)
 
 
-def _irq_selector() -> SelectSelector:
-    return SelectSelector(
-        SelectSelectorConfig(
-            options=[*IRQ_GPIOS, IRQ_OFF],
-            mode=SelectSelectorMode.DROPDOWN,
-            translation_key=CONF_IRQ_GPIO,
-        )
-    )
+def _input_reading(identity: BoardIdentity, options: dict[str, Any]) -> str:
+    """Return the input reading choice the stored options amount to."""
+    irq = options.get(CONF_IRQ_GPIO)
+    if identity.has_irq and irq in IRQ_GPIOS:
+        return irq
+    interval = options.get(CONF_POLL_INTERVAL, DEFAULT_POLL_INTERVAL)
+    nearest = min(POLL_INTERVALS, key=lambda choice: abs(choice - interval))
+    return f"{POLL_PREFIX}{nearest}"
+
+
+def _poll_ms(reading: str | None) -> int:
+    """Return how often a board is polled with this input reading choice."""
+    if reading is None or reading in IRQ_GPIOS:
+        return BACKGROUND_POLL_INTERVAL
+    return int(reading.removeprefix(POLL_PREFIX))
+
+
+def _fields(schema: vol.Schema) -> dict[str, vol.Marker]:
+    """Every field of the form, by name, with the section it sits in."""
+    return {
+        str(field): (str(name), field)
+        for name, part in schema.schema.items()
+        for field in part.schema.schema
+    }
+
+
+def _nest(schema: vol.Schema, values: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Sort flat option values into the form's sections."""
+    nested: dict[str, dict[str, Any]] = {}
+    for name, (where, _) in _fields(schema).items():
+        if name in values:
+            nested.setdefault(where, {})[name] = values[name]
+    return nested
+
+
+def _flatten(user_input: dict[str, Any]) -> dict[str, Any]:
+    """Merge the submitted sections into the flat options they are stored as."""
+    return {key: value for part in user_input.values() for key, value in part.items()}
 
 
 def _options_from_settings(
@@ -297,18 +333,25 @@ def _options_from_settings(
     return options
 
 
-def _normalize(identity: BoardIdentity, user_input: dict[str, Any]) -> dict[str, Any]:
-    """Store the polling interval as an int, and every channel list even when empty.
+def _normalize(identity: BoardIdentity, values: dict[str, Any]) -> dict[str, Any]:
+    """Return the options to store, flat as before the form had sections.
 
-    An absent list means "leave the board alone" and an empty one means "no
-    channels"; the form leaves a list out when nothing is ticked, which has
-    to read as the second.
+    The input reading choice is stored as the interrupt GPIO and, when
+    polling, the interval. Every channel list is stored even when empty: an
+    absent list means "leave the board alone" and an empty one "no
+    channels", and the form leaves a list out when nothing is ticked, which
+    has to read as the second.
     """
-    options = dict(user_input)
-    options[CONF_POLL_INTERVAL] = int(options[CONF_POLL_INTERVAL])
-    if CONF_WATCHDOG_TIMEOUT in options:
-        options[CONF_WATCHDOG_TIMEOUT] = round(options[CONF_WATCHDOG_TIMEOUT], 3)
-    for key in _options_schema(identity).schema:
-        if isinstance(key, vol.Optional):
-            options.setdefault(str(key), [])
+    options = dict(values)
+    options[CONF_WATCHDOG_TIMEOUT] = round(options[CONF_WATCHDOG_TIMEOUT], 3)
+    options.pop(CONF_POLL_INTERVAL, None)
+    reading = options.pop(CONF_INPUT_READING, None)
+    if reading is not None:
+        if reading not in IRQ_GPIOS:
+            options[CONF_POLL_INTERVAL] = _poll_ms(reading)
+        if identity.has_irq:
+            options[CONF_IRQ_GPIO] = reading if reading in IRQ_GPIOS else IRQ_OFF
+    for name, (_, field) in _fields(_settings_schema(identity)).items():
+        if isinstance(field, vol.Optional):
+            options.setdefault(name, [])
     return options

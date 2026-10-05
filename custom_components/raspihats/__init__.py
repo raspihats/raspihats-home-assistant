@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 import logging
 
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import issue_registry as ir
 
-from .const import DOMAIN
+from .const import DEFAULT_POLL_INTERVAL, DOMAIN
 from .coordinator import RaspihatsConfigEntry, RaspihatsCoordinator
 from .irq import LineError, async_attach
 
@@ -56,10 +57,15 @@ async def _async_attach_irq(
         # The board stays armed and every poll reads its captured edges, so
         # short pulses still arrive, at the polling interval.
         coordinator.irq_line_error = str(err)
+        coordinator.poll_interval = min(
+            coordinator.poll_interval, timedelta(milliseconds=DEFAULT_POLL_INTERVAL)
+        )
         _LOGGER.warning(
             "%s: the interrupt line GPIO%d is not available (%s). Input "
-            "changes are picked up by polling instead, short pulses included",
+            "changes are picked up by polling every %d ms instead, short "
+            "pulses included",
             entry.title,
             gpio,
             err,
+            coordinator.poll_interval.total_seconds() * 1000,
         )

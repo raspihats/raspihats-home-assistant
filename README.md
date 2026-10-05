@@ -42,7 +42,7 @@ Manually: copy `custom_components/raspihats` into the `custom_components` folder
 
 ## Adding a board
 
-**Settings → Devices & services → Add integration → Raspihats**. Pick the board model, then its address. The integration reads the board's name before adding it, so a wrong address or model is reported instead of being added. For an input board it then asks for the interrupt line (see [Interrupts](#interrupts)).
+**Settings → Devices & services → Add integration → Raspihats**. Pick the board model, then its address. The integration reads the board's name before adding it, so a wrong address or model is reported instead of being added. Input boards start out reading their inputs on the interrupt line at its factory setting, GPIO21 (see [Interrupts](#interrupts)); **Configure** changes that.
 
 Each output and input is named after its label on the board (`Q0`, `I3`…). Rename the entities as you like; for inputs, **Show as** in the entity settings sets what they represent (door, motion, …).
 
@@ -52,15 +52,18 @@ The edge counters (a rising and a falling one per input) are disabled by default
 
 Open the board's entry and choose **Configure**. On first open, the form shows the values the board holds, so saving it unchanged writes nothing.
 
-| Setting | Stored on | Notes |
-|---|---|---|
-| Polling interval | Home Assistant | Default 250 ms. Every poll also feeds the board's watchdog. |
-| Watchdog timeout | Board | 0 turns it off. Must cover at least four polls, and 2 s minimum. On input boards a trip stops edge capture until Home Assistant re-arms it. |
-| Outputs switched ON when the watchdog trips | Board | The rest switch OFF, except those set to keep their state. |
-| Outputs that keep their state when the watchdog trips | Board | |
-| Outputs switched ON at power-up | Board | The rest start OFF. |
-| Inverted inputs | Board | |
-| Interrupt line | Home Assistant | Input boards; see [Interrupts](#interrupts). |
+All settings are on one page, in three sections, each shown only when the board has something in it:
+
+| Section | Setting | Stored on | Notes |
+|---|---|---|---|
+| General | Watchdog timeout | Board | 0 turns it off. At least 2 s, and four polls. A trip switches a relay board's outputs to their safe state, and stops an input board capturing edges until Home Assistant re-arms it. |
+| Inputs | Input reading | Home Assistant | The interrupt line on GPIO21 (factory setting), 20, 22 or 23, or polling every 50 ms to 1 s. See [Interrupts](#interrupts). |
+| Inputs | Inverted inputs | Board | Firmware with input inversion. |
+| Outputs | Outputs switched ON when the watchdog trips | Board | The rest switch OFF, except those set to keep their state. |
+| Outputs | Outputs that keep their state when the watchdog trips | Board | Firmware with a safety mask. |
+| Outputs | Outputs switched ON at power-up | Board | The rest start OFF. |
+
+With an interrupt line, or on a board without inputs, the board is polled every 500 ms: often enough to keep the output states current, feed the watchdog and notice a board restart. If the interrupt GPIO turns out to be unavailable, polling drops to 250 ms, since the inputs then depend on it.
 
 Board settings are written only when they differ from what the board holds, since they live in its EEPROM. A board that arrives with a watchdog shorter than the polling allows (left by a test rig, say) is reported under **Settings → Repairs** and polled fast enough to keep it fed, until you set its watchdog timeout. They are checked again when Home Assistant starts and when a board restarts, so a replacement board gets the same configuration.
 
@@ -70,9 +73,9 @@ Board settings are written only when they differ from what the board holds, sinc
 
 The DI16ac and DI6acDQ6rly record every input edge in a capture queue on the board, together with the state of all inputs at that moment, and pull an interrupt line low while edges are waiting. With the interrupt line set, Home Assistant reads the queue as soon as the line goes low and replays the edges in order. An input change shows up within a few tens of milliseconds, and a pulse much shorter than the polling interval still arrives as *on* then *off*, so automations triggered by it run.
 
-- The interrupt jumper on the board selects the GPIO: **GPIO21** from the factory, or GPIO20, 22 or 23. Set the same GPIO in Home Assistant. Several input boards on one stack can share a GPIO.
+- The interrupt jumper on the board selects the GPIO: **GPIO21** from the factory, or GPIO20, 22 or 23. Choose the same GPIO under **Input reading**. Several input boards on one stack can share a GPIO.
 - If the GPIO is not available to Home Assistant, the integration logs a warning and reads the capture queue at every poll instead: no edge is lost, changes just arrive at the polling interval.
-- **Off** leaves the capture queue unarmed and polls the inputs only. Use it if the GPIO is needed by something else, since an armed board drives it. With Off, a pulse shorter than the polling interval can be missed (the edge counters still count it).
+- **Polling** (any of the "Polling every…" choices) leaves the capture queue unarmed and reads the inputs at that interval. Use it if the GPIO is needed by something else, since an armed board drives it. A pulse shorter than the polling interval can then be missed (the edge counters still count it).
 - Firmware 2.x works too. There the arming is not stored on the board, so the integration arms it again after every board restart, and an input read releases the line; an edge that arrives during a poll is then picked up by that poll's own read of the queue rather than by the interrupt. Boards whose firmware has no capture queue at all are not offered the interrupt line, and their inputs are polled.
 
 The board disarms its capture queue when it restarts (firmware 3.x also when its watchdog trips); the integration re-arms it at the next poll. Removing the board from Home Assistant disarms it, so no unserved board holds the line low.

@@ -14,16 +14,6 @@
         "data": {
           "address": "I2C address"
         }
-      },
-      "interrupts": {
-        "title": "Interrupt line",
-        "description": "The {board} records every input edge and signals it on a GPIO pin, so Home Assistant sees each change at once, including pulses shorter than a poll. GPIO21 is the factory setting of the board's interrupt jumper; GPIO20, 22 and 23 are the alternatives if something else uses GPIO21. Boards on one stack can share a pin.",
-        "data": {
-          "irq_gpio": "Interrupt line"
-        },
-        "data_description": {
-          "irq_gpio": "Off: the inputs are only polled, and a pulse shorter than the polling interval can be missed (the edge counters still count it). Choose Off only if the pin is used by something else, since the board drives it."
-        }
       }
     },
     "error": {
@@ -39,24 +29,41 @@
     "step": {
       "init": {
         "title": "Board settings",
-        "description": "Everything except the polling interval is stored on the board itself, so it keeps working when Home Assistant is not running. Only values that change are written to the board.",
-        "data": {
-          "poll_interval": "Polling interval",
-          "watchdog_timeout": "Watchdog timeout",
-          "safe_on": "Outputs switched ON when the watchdog trips",
-          "safe_hold": "Outputs that keep their state when the watchdog trips",
-          "power_on": "Outputs switched ON at power-up",
-          "inverted_inputs": "Inverted inputs",
-          "irq_gpio": "Interrupt line"
-        },
-        "data_description": {
-          "poll_interval": "How often the board is read. Inputs that change and change back between two reads are not seen; the edge counters still count them.",
-          "watchdog_timeout": "If the board hears nothing from Home Assistant for this long, a relay board switches its outputs to the safe state below, and an input board stops capturing edges until Home Assistant re-arms it. 0 turns the watchdog off. A restart of Home Assistant that takes longer than this also trips it.",
-          "safe_on": "All other outputs switch OFF when the watchdog trips, except the ones that keep their state.",
-          "safe_hold": "These outputs ignore the watchdog and stay as they were.",
-          "power_on": "The state the outputs take when the board powers up, before Home Assistant is running. All other outputs start OFF.",
-          "inverted_inputs": "The board inverts these inputs before anything else, so their state and edge counters follow the inverted signal.",
-          "irq_gpio": "The GPIO the board's interrupt jumper is set to (GPIO21 from the factory). The board then records every input edge and Home Assistant sees each change at once. Off: the inputs are only polled, and a pulse shorter than the polling interval can be missed."
+        "description": "Everything except the polling interval is stored on the board itself, so it holds while Home Assistant is not running. Only values that change are written to the board.",
+        "sections": {
+          "general": {
+            "name": "General",
+            "data": {
+              "watchdog_timeout": "Watchdog timeout"
+            },
+            "data_description": {
+              "watchdog_timeout": "If the board hears nothing from Home Assistant for this long, a relay board switches its outputs to the safe state set under Outputs, and an input board stops capturing edges until Home Assistant re-arms it. 0 turns the watchdog off. A restart of Home Assistant that takes longer than this also trips it."
+            }
+          },
+          "inputs": {
+            "name": "Inputs",
+            "data": {
+              "input_reading": "Input reading",
+              "inverted_inputs": "Inverted inputs"
+            },
+            "data_description": {
+              "input_reading": "Interrupt line: the board records every input edge and signals it on the GPIO its interrupt jumper is set to (GPIO21 from the factory), so each change arrives at once, pulses shorter than a poll included. Polling: the inputs are read at the chosen interval, and a pulse shorter than that can be missed, although the edge counters still count it. Choose polling only if the interrupt pin is needed for something else.",
+              "inverted_inputs": "The board inverts these inputs before anything else, so their state and edge counters follow the inverted signal."
+            }
+          },
+          "outputs": {
+            "name": "Outputs",
+            "data": {
+              "safe_on": "Outputs switched ON when the watchdog trips",
+              "safe_hold": "Outputs that keep their state when the watchdog trips",
+              "power_on": "Outputs switched ON at power-up"
+            },
+            "data_description": {
+              "safe_on": "All other outputs switch OFF when the watchdog trips, except the ones that keep their state.",
+              "safe_hold": "These outputs ignore the watchdog and stay as they were.",
+              "power_on": "The state the outputs take when the board powers up, before Home Assistant is running. All other outputs start OFF."
+            }
+          }
         }
       }
     },
@@ -89,13 +96,17 @@
     }
   },
   "selector": {
-    "irq_gpio": {
+    "input_reading": {
       "options": {
-        "gpio21": "GPIO21 (factory setting)",
-        "gpio20": "GPIO20",
-        "gpio22": "GPIO22",
-        "gpio23": "GPIO23",
-        "off": "Off: poll the inputs only"
+        "gpio21": "Interrupt line on GPIO21 (factory setting)",
+        "gpio20": "Interrupt line on GPIO20",
+        "gpio22": "Interrupt line on GPIO22",
+        "gpio23": "Interrupt line on GPIO23",
+        "poll_50": "Polling every 50 ms",
+        "poll_100": "Polling every 100 ms",
+        "poll_250": "Polling every 250 ms",
+        "poll_500": "Polling every 500 ms",
+        "poll_1000": "Polling every second"
       }
     }
   },
